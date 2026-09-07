@@ -1,0 +1,144 @@
+name: Download and Release Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      firmware_url:
+        description: "URL firmware (.zip / .tgz)"
+        required: true
+        type: string
+
+      firmware_name:
+        description: "Nama firmware, contoh: firmware_xxx"
+        required: true
+        type: string
+
+      file_name:
+        description: "Nama file yang ingin diambil, contoh: boot.img"
+        required: true
+        type: string
+
+      firmware_type:
+        description: "Type firmware"
+        required: true
+        type: choice
+        options:
+          - fastboot
+          - recovery
+
+jobs:
+  download-extract-release:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget unzip zip
+
+      - name: Download firmware
+        env:
+          FIRMWARE_URL: ${{ inputs.firmware_url }}
+        run: |
+          mkdir -p work
+          cd work
+
+          echo "Downloading firmware..."
+
+          wget --progress=bar:force:noscroll \
+            --content-disposition \
+            "$FIRMWARE_URL" \
+            -O firmware_download
+
+          echo "Download selesai."
+
+          file firmware_download
+
+      - name: Extract firmware
+        env:
+          FIRMWARE_TYPE: ${{ inputs.firmware_type }}
+        run: |
+          cd work
+          mkdir -p extracted
+
+          if [ "$FIRMWARE_TYPE" = "fastboot" ]; then
+            echo "Extracting TGZ..."
+            tar -xzf firmware_download -C extracted
+
+          elif [ "$FIRMWARE_TYPE" = "recovery" ]; then
+            echo "Extracting ZIP..."
+            unzip -q firmware_download -d extracted
+
+          else
+            echo "Type firmware tidak valid."
+            exit 1
+          fi
+
+          echo "Isi hasil extract:"
+          find extracted -type f
+
+      - name: Find requested file
+        env:
+          FILE_NAME: ${{ inputs.file_name }}
+        run: |
+          cd work
+
+          echo "Mencari file: $FILE_NAME"
+
+          FOUND_FILE=$(find extracted -type f -name "$FILE_NAME" | head -n 1)
+
+          if [ -z "$FOUND_FILE" ]; then
+            echo "ERROR: File $FILE_NAME tidak ditemukan!"
+            exit 1
+          fi
+
+          echo "File ditemukan:"
+          echo "$FOUND_FILE"
+
+          cp "$FOUND_FILE" "$FILE_NAME"
+
+      - name: Create ZIP
+        env:
+          FIRMWARE_NAME: ${{ inputs.firmware_name }}
+          FILE_NAME: ${{ inputs.file_name }}
+        run: |
+          cd work
+
+          OUTPUT_NAME="${FIRMWARE_NAME}_${FILE_NAME}.zip"
+
+          echo "Membuat: $OUTPUT_NAME"
+
+          zip -j "$OUTPUT_NAME" "$FILE_NAME"
+
+          echo "Hasil:"
+          ls -lh "$OUTPUT_NAME"
+
+          echo "OUTPUT_NAME=$OUTPUT_NAME" >> "$GITHUB_ENV"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FIRMWARE_NAME: ${{ inputs.firmware_name }}
+        run: |
+          TAG_NAME="${FIRMWARE_NAME}"
+
+          echo "Membuat release: $TAG_NAME"
+
+          gh release create "$TAG_NAME" \
+            --title "$FIRMWARE_NAME" \
+            --notes "Firmware release: $FIRMWARE_NAME" \
+            --target "$GITHUB_SHA" \
+            "work/$OUTPUT_NAME"
+
+      - name: Show result
+        run: |
+          echo "================================"
+          echo "UPLOAD SELESAI"
+          echo "================================"
+          echo "File: $OUTPUT_NAME"
